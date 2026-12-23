@@ -67,6 +67,30 @@ No Compose padrão, `APP_PORT` publica a porta da aplicação no host. Se o prox
 
 Esse Compose mantém o PostgreSQL em rede interna e não publica portas no host. O deploy é manual: trocar a imagem no Environment não a publica nem valida o pipeline. Siga o [fluxo de releases](releases.md).
 
+## PostgreSQL externo
+
+Use [compose.external.yaml](../compose.external.yaml) sozinho como Raw Compose no Dokploy. Ele inicia apenas `fleetlog-service`. O comando padrão `docker compose up -d` continua usando PostgreSQL próprio e o volume `postgres_data`.
+
+1. Crie um usuário exclusivo com LOGIN e um banco vazio de sua propriedade. Garanta acesso e criação no schema `public`. A aplicação aplica migrações pendentes em transação sob lock na inicialização. Não precisa de superusuário.
+2. Conecte o servidor PostgreSQL à rede externa `dokploy-network` e teste o DNS e a conexão nessa rede. Não publique a porta do banco.
+3. No Environment, configure `FLEETLOG_IMAGE` com uma versão fixa, `PUBLIC_URL`, `PGHOST` (DNS interno), `PGDATABASE`, `PGUSER` e o segredo `PGPASSWORD`. `PGPORT` assume `5432` e `PGSSLMODE` assume `require`. Use `disable` somente se aceitar tráfego sem TLS em rede interna confiável. Mantenha as configurações de S3 e autenticação. Para banco novo, siga o bootstrap acima.
+4. Configure o domínio na porta 8080 e faça Deploy. Em um host com a mesma rede e variáveis exportadas, execute `docker compose -f compose.external.yaml up -d`. O acesso HTTP depende do proxy interno. Verifique logs, `/healthz`, login e persistência após recriar a aplicação.
+
+### Migração de uma instalação existente
+
+Guarde a configuração anterior, o digest da imagem e o volume. Compare `SHOW server_version` e `SELECT extname, extversion FROM pg_extension` nos dois bancos. Use ferramentas compatíveis com as duas versões e prepare as extensões necessárias. Ensaie em banco vazio isolado, sem domínio público, com a mesma imagem. Para cada cópia, use um arquivo novo em armazenamento protegido. Configure os serviços libpq de origem e destino e as senhas em arquivos privados.
+
+```sh
+set -eu
+umask 077
+backup=$(mktemp ./fleetlog.XXXXXXXX.dump)
+pg_dump --dbname=service=origem --format=custom --file="$backup"
+pg_restore --dbname=service=destino --exit-on-error --single-transaction --no-owner --no-privileges "$backup"
+```
+
+Restaure como o usuário dedicado. Compare contagens de `users`, `garages`, `vehicles`, `entries` e `schema_migrations`. Teste login, leitura e gravação no ensaio. Na janela, bloqueie o tráfego e pare a aplicação e outros escritores. Repita a cópia para outro banco vazio, preserve o dump final e confira as contagens. Troque o Compose mantendo a imagem e o banco antigo intactos. Evite a remoção automática de serviços órfãos e nunca use `down -v`. Confira saúde, logs e dados antes de reabrir o tráfego. Até a primeira escrita nova, volte reativando a configuração anterior. Depois disso, pause e reconcilie as escritas antes de voltar.
+
+
 ## Fotos e anexos com S3
 
 Crie um bucket **privado** em um serviço compatível com S3 e uma credencial limitada ao prefixo `vehicles/`. O FleetLog não cria o bucket. Configure:
